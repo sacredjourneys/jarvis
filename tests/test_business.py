@@ -3,6 +3,7 @@ import asyncio
 import importlib
 import json
 from datetime import date
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -192,3 +193,54 @@ def test_the_writer_is_gated_and_the_reader_taints():
     assert "business_status" in server.TAINTING_TOOLS
     refusal = server._untrusted_content_refusal("business_update", True, "a web page")
     assert refusal and "untrusted_content" in refusal
+
+
+def _transcript(path, title, recap, when):
+    lines = [
+        {"type": "user", "message": {"content": "hi"}, "timestamp": when},
+        {"type": "assistant", "timestamp": when, "message": {"content": [
+            {"type": "text", "text": "Working on it."},
+            {"type": "tool_use", "name": "mcp__ccd_turn__wrap_up", "input": {"recap": recap}}]}},
+        {"type": "custom-title", "customTitle": title},
+    ]
+    path.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+
+
+def test_claude_sessions_are_filed_by_folder_or_title(tmp_path):
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    home = tmp_path / "home"
+    root = tmp_path / "claude-projects"
+    faro = root / business._history_folder_name(home / "Desktop/Faro Studio")
+    scratch = root / business._history_folder_name(
+        home / "Library/Application Support/Claude/scratch-workspaces/x/y/scratch-1")
+    other = root / business._history_folder_name(home / "projects/unrelated")
+    for d in (faro, scratch, other):
+        d.mkdir(parents=True)
+    _transcript(faro / "aaaa1111.jsonl", "Faro outreach: daily run",
+                "Sent 20 openers; call wa.me/529541234567 tomorrow.", now)
+    _transcript(faro / "old.jsonl", "Old Faro thing", "old", "2020-01-01T00:00:00.000Z")
+    _transcript(scratch / "bbbb2222.jsonl", "Sacred Journeys retreat page", "Essay is live.", now)
+    _transcript(scratch / "cccc3333.jsonl", "Computer cleanup", "28 GB freed.", now)
+    _transcript(other / "dddd4444.jsonl", "Faro but elsewhere", "nope", now)
+
+    s = business.sync_sessions(root, home=home)
+    by = s["by_business"]
+    assert [w["title"] for w in by["faro"]] == ["Faro outreach: daily run"]
+    assert "9541234567" not in by["faro"][0]["recap"] and "[number]" in by["faro"][0]["recap"]
+    assert [w["title"] for w in by["sacred"]] == ["Sacred Journeys retreat page"]
+    assert by["brand"] == []
+
+
+def test_recent_work_is_read_back_by_voice(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    root = tmp_path / "cp"
+    d = root / business._history_folder_name(Path.home() / "Desktop/sacredjourneysretreats.com")
+    d.mkdir(parents=True)
+    _transcript(d / "eeee5555.jsonl", "Set up Sacred Journeys", "Vincent's essay is live.", now)
+    monkeypatch.setenv("JARVIS_CLAUDE_PROJECTS", str(root))
+    monkeypatch.setenv("JARVIS_FARO_OPS", str(tmp_path / "none"))
+    monkeypatch.setenv("JARVIS_INSTAGRAM_DIR", str(tmp_path / "none"))
+    business.sync()
+    assert "Vincent's essay is live." in business.spoken_status("sacred")

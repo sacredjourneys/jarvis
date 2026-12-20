@@ -301,6 +301,26 @@ export function createCommandScreen(root: HTMLElement): CommandScreen {
       ch.body.append(bars);
       row2.append(ch.box);
     }
+    // recent work in Claude sessions, per business
+    const byBiz = (sync.sessions?.by_business || {}) as Record<string, Dict[]>;
+    const work = (biz === "all" ? Object.values(byBiz).flat() : (byBiz[biz] || []))
+      .sort((a, b) => String(b.last_at).localeCompare(String(a.last_at))).slice(0, 6);
+    const bizOf = (w: Dict) => Object.keys(byBiz).find((k) => byBiz[k].includes(w)) || "";
+    const wp = panel("RECENT WORK · CLAUDE", String(work.length));
+    for (const w of work) {
+      const when = new Date(String(w.last_at) + "Z");
+      const ago = Math.max(0, (Date.now() - when.getTime()) / 3600000);
+      const agoText = ago < 1 ? "just now" : ago < 24 ? `${Math.round(ago)}h ago` : `${Math.round(ago / 24)}d ago`;
+      wp.body.append(h("div", "cc-work", undefined, [
+        h("div", "cc-work-top", undefined, [
+          h("span", "cc-tag", bizName(bizOf(w))), h("span", "cc-work-title", w.title), h("span", "cc-work-ago", agoText),
+        ]),
+        h("p", "cc-work-recap", w.recap),
+      ]));
+    }
+    if (!work.length) wp.body.append(h("p", "cc-empty", "No Claude sessions for this business in the last 7 days."));
+    lower.insertBefore(wp.box, lower.firstChild);
+
     // activity feed
     const act = (board.activity as Dict[]).filter((a) => biz === "all" || a.business === biz).slice(0, 8);
     const ap = panel("ACTIVITY");

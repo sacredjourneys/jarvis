@@ -200,3 +200,12 @@ body.cc-film .cc-grid { min-height: calc(100vh - 120px); }
 body.cc-body #error-text { top: 78px; }
 body.cc-body #hush { bottom: 24px; }
 body.cc-body #status-text { bottom: 18px; color: rgba(121, 237, 255, .6); }
+
+/* recent work from Claude sessions */
+.cc-work { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-bottom: 1px solid rgba(121, 237, 255, .06); }
+.cc-work:last-child { border-bottom: 0; }
+.cc-work-top { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.cc-work-title { font-family: var(--cc-sans); font-size: 13px; color: var(--cc-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+.cc-work-ago { font-size: 8px; letter-spacing: 1px; color: var(--cc-faint); flex-shrink: 0; }
+.cc-work-recap { font-size: 10.5px; line-height: 1.55; color: var(--cc-text2); }
+body.cc-private .cc-work-recap { filter: blur(4px); }

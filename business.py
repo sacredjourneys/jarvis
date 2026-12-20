@@ -22,7 +22,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -520,11 +520,136 @@ def sync_instagram(root: Path) -> dict:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Claude session digests: what was worked on, per business, read-only
+# ---------------------------------------------------------------------------
+
+# Project folders whose Claude sessions belong to a business. Relative to
+# the home folder; Claude names each history folder after the session's
+# working directory with every non-alphanumeric character turned into "-".
+SESSION_FOLDERS = {
+    "faro": ["Desktop/Faro Studio", "Desktop/thewelcomelink", "Desktop/tierra-en-armonia"],
+    "sacred": ["Desktop/sacredjourneysretreats.com"],
+    "brand": ["projects/trevor-instagram"],
+}
+# Sessions started without a project folder are filed by their title.
+_TITLE_WORDS = {
+    "faro": re.compile(r"\b(faro|welcome link|villa|tierra)\b", re.I),
+    "sacred": re.compile(r"\b(sacred|retreats?)\b", re.I),
+    "brand": re.compile(r"\b(instagram|reels?|tiktok|personal brand)\b", re.I),
+}
+SESSION_DAYS = 7
+SESSIONS_PER_BUSINESS = 6
+_TAIL_BYTES = 1_500_000
+
+
+def claude_projects_dir() -> Path:
+    return Path(os.path.expanduser(os.getenv("JARVIS_CLAUDE_PROJECTS", "~/.claude/projects")))
+
+
+def _history_folder_name(path: Path) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def _clip(s: str, n: int) -> str:
+    s = re.sub(r"\s+", " ", str(s or "")).strip()
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+def read_session_digest(path: Path) -> Optional[dict]:
+    """Title, last activity and the latest recap of one transcript, read
+    from its tail only: transcripts run to many megabytes."""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > _TAIL_BYTES:
+                fh.seek(size - _TAIL_BYTES)
+                fh.readline()                      # drop the partial line
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    title = recap = last_text = last_at = ""
+    for line in reversed(lines):
+        if title and recap and last_at:
+            break
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        kind = d.get("type")
+        if kind == "custom-title" and not title:
+            title = str(d.get("customTitle") or "")
+        elif kind == "ai-title" and not title:
+            title = str(d.get("aiTitle") or d.get("title") or "")
+        elif kind == "assistant":
+            if not last_at:
+                last_at = str(d.get("timestamp") or "")
+            content = (d.get("message") or {}).get("content") or []
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict):
+                    continue
+                if (not recap and block.get("type") == "tool_use"
+                        and str(block.get("name", "")).endswith("wrap_up")):
+                    recap = str((block.get("input") or {}).get("recap") or "")
+                elif not last_text and block.get("type") == "text" and block.get("text"):
+                    last_text = str(block["text"])
+    if not last_at:
+        return None
+    return {"id": path.stem[:8], "title": _no_phones(_clip(title or "Untitled session", 80)),
+            "last_at": last_at[:19], "recap": _no_phones(_clip(recap or last_text, 300))}
+
+
+def sync_sessions(root: Path, home: Optional[Path] = None) -> dict:
+    home = home or Path.home()
+    out: dict = {"available": root.is_dir()}
+    if not out["available"]:
+        return out
+    cutoff = time.time() - SESSION_DAYS * 86400
+    owner: dict = {}
+    for bid, folders in SESSION_FOLDERS.items():
+        for f in folders:
+            owner[_history_folder_name(home / f)] = bid
+    per: dict = {bid: [] for bid in BUSINESS_IDS}
+    since = datetime.fromtimestamp(cutoff, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    scratch = _history_folder_name(home / "Library/Application Support/Claude/scratch-workspaces")
+    try:
+        dirs = [d for d in root.iterdir() if d.is_dir()]
+    except OSError:
+        return out
+    for d in dirs:
+        bid = owner.get(d.name)
+        if bid is None and not d.name.startswith(scratch):
+            continue
+        try:
+            files = [p for p in d.glob("*.jsonl") if p.stat().st_mtime >= cutoff]
+        except OSError:
+            continue
+        for p in files:
+            dig = read_session_digest(p)
+            if not dig or dig["last_at"] < since:
+                continue
+            target = bid
+            if target is None:
+                hits = [b for b, rx in _TITLE_WORDS.items() if rx.search(dig["title"])]
+                if len(hits) != 1:
+                    continue
+                target = hits[0]
+            per[target].append(dig)
+    for bid in per:
+        per[bid].sort(key=lambda x: x["last_at"], reverse=True)
+        per[bid] = per[bid][:SESSIONS_PER_BUSINESS]
+    out["by_business"] = per
+    return out
+
+
 def sync() -> dict:
     result = {
         "synced_at": _now_iso(),
         "faro": sync_faro(faro_ops_dir()),
         "brand": sync_instagram(instagram_dir()),
+        "sessions": sync_sessions(claude_projects_dir()),
     }
     with _lock:
         _write_json(sync_path(), result)
@@ -645,6 +770,11 @@ def spoken_status(business: str = "") -> str:
             b = s["brand"]
             parts.append(f"Instagram: {b.get('posted_7d', 0)} posts in the last 7 days,"
                          f" {b.get('scheduled', 0)} scheduled, {b.get('dms_waiting', 0)} DMs waiting.")
+        work = ((s.get("sessions") or {}).get("by_business") or {}).get(bid) or []
+        if work:
+            parts.append("Recent Claude sessions: " + " | ".join(
+                f"{w['title']} (last active {w['last_at'][:16].replace('T', ' ')} UTC): {w['recap']}"
+                for w in work[:3]))
         open_tasks = [t for t in board["tasks"] if t.get("business") == bid and t.get("status") != "done"]
         open_tasks.sort(key=lambda t: (PRIORITIES.index(t.get("priority", "normal")) * -1,
                                        t.get("due") or "9999"))
