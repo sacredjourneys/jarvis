@@ -861,10 +861,39 @@ _FILLER = frozenset({
 
 
 def _name_words(s: "SessionState") -> set[str]:
-    """Every word that could identify this conversation out loud."""
+    """Every word that could identify this conversation out loud.
+
+    The session's own title counts: in the desktop app the user names his
+    sessions ("Faro HQ: business, website & weekly reviews") and calls them
+    by that name, while `voice_name` is only "the fifth Faro Studio".
+    Found live: "Faro HQ" resolved to nothing, so JARVIS said it did not exist.
+    """
     import re as _re
-    text = f"{s.voice_name} {s.project}".lower()
+    text = f"{s.voice_name} {s.project} {_title_of(s)}".lower()
     return {w for w in _re.split(r"[^a-z0-9-]+", text) if w}
+
+
+_HEARD_AS_FARO = re.compile(r"\b(?:pharaoh|pharaohs|pharoah|pharo|farrow|faroe)\b")
+
+
+def _title_of(s: "SessionState") -> str:
+    """The name the user sees for this session: the app's title, else the CLI's."""
+    return str(s.roster_name or s.title or "")
+
+
+def _title_head(s: "SessionState") -> str:
+    """The title's lead, before a colon: "Faro HQ" of "Faro HQ: business…"."""
+    return " ".join(_title_of(s).split(":", 1)[0].lower().split())
+
+
+def _prefer_reachable(matches: list["SessionState"]) -> list["SessionState"]:
+    """Copies of one session under one title (the app keeps a process per
+    window): when exactly one of them can be messaged, that one is meant."""
+    if len(matches) > 1 and len({_title_of(m).lower() for m in matches}) == 1:
+        reachable = [m for m in matches if m.steerable]
+        if len(reachable) == 1:
+            return reachable
+    return matches
 
 
 def _prefer_real(matches: list[SessionState]) -> list[SessionState]:
@@ -949,6 +978,8 @@ class Snapshot:
         ref = " ".join((reference or "").lower().split())
         if not ref:
             return []
+        # Speech-to-text hears "Faro" as "pharaoh"; Trevor always means Faro.
+        ref = _HEARD_AS_FARO.sub("faro", ref)
         if ref in ("that one", "that", "it", "the same one", "that session"):
             s = self.by_id(last_mentioned) if last_mentioned else None
             return [s] if s else []
@@ -990,16 +1021,27 @@ class Snapshot:
             token_hits = [s for s in self.sessions
                           if ref_words <= _name_words(s)]
             if token_hits:
-                narrowed = _prefer_real(token_hits)
+                narrowed = _prefer_reachable(_prefer_real(token_hits))
                 if len(narrowed) < len(self.sessions):
                     return narrowed
+
+        # The session's own title, the way the user says it: "faro hq" is
+        # the lead of "Faro HQ: business, website & weekly reviews", and
+        # "the faro hq session" contains it. Before the generic substring
+        # rule, which would offer every session in the project.
+        titled = [s for s in self.sessions
+                  if (head := _title_head(s)) and len(head) >= 3
+                  and (head == ref or f" {head} " in f" {ref} "
+                       or (len(ref) >= 4 and ref in _title_of(s).lower()))]
+        if titled:
+            return _prefer_reachable(_prefer_real(titled))
 
         # Substring, both directions: "the chitauri one" contains "chitauri",
         # and "hammer" is contained in "the newer hammer".
         loose = [s for s in self.sessions
                  if s.voice_name.lower() in ref or s.project.lower() in ref
                  or ref in s.voice_name.lower()]
-        return _prefer_real(loose)
+        return _prefer_reachable(_prefer_real(loose))
 
 
 def build_snapshot(entries: list[RosterEntry] | None = None,

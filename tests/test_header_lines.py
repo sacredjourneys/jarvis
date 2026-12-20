@@ -384,6 +384,11 @@ PRINTERS = _functions_that_print_a_foreign_field()
 # to-do: every one of them is a place where a session's own words DO reach a
 # string, and the argument is why that string is safe.
 EXEMPT = {
+    "session_watch._title_of": (
+        "it returns a session's title only to MATCH what the user said "
+        "against it, inside `resolve`, `_name_words`, `_title_head` and "
+        "`_prefer_reachable`; none of them prints it, and what `resolve` "
+        "returns is the SessionState, whose printers are driven below"),
     "business.apply_change": (
         "it prints the business BOARD's `title`, not a session's: text the "
         "user dictated or typed on his own dashboard. No session field "

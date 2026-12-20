@@ -191,8 +191,11 @@ def test_the_writer_is_gated_and_the_reader_taints():
     import server
     assert "business_update" in server.ACTING_TOOLS
     assert "business_status" in server.TAINTING_TOOLS
-    refusal = server._untrusted_content_refusal("business_update", True, "a web page")
-    assert refusal and "untrusted_content" in refusal
+    # Read-then-change is the normal flow, so a tainted turn may still
+    # change the board; the board is on screen and every change is logged.
+    assert server._untrusted_content_refusal("business_update", True, "a web page") is None
+    # The memory writers stay closed.
+    assert server._untrusted_content_refusal("remember", True, "a web page")
 
 
 def _transcript(path, title, recap, when):
@@ -244,3 +247,30 @@ def test_recent_work_is_read_back_by_voice(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_INSTAGRAM_DIR", str(tmp_path / "none"))
     business.sync()
     assert "Vincent's essay is live." in business.spoken_status("sacred")
+
+
+def test_sessions_are_found_by_their_own_titles():
+    """Found live: "Faro HQ" resolved to nothing, because only the folder-
+    based voice name ("the fifth Faro Studio") was ever matched."""
+    import session_watch as sw
+
+    def conv(sid, title, steerable=True):
+        return sw.SessionState(session_id=sid, project="Faro Studio", cwd="/x/Faro Studio",
+                               voice_name=f"the {sid} Faro Studio", roster_name=title,
+                               steerable=steerable, state=sw.IDLE)
+
+    snap = sw.Snapshot(sessions=[
+        conv("first", "Faro HQ: business, website & weekly reviews"),
+        conv("second", "Faro: website, pages & proposals"),
+        conv("third", "Faro outreach: daily run", steerable=False),
+        conv("fourth", "Faro outreach: daily run", steerable=True),
+    ])
+    assert [s.session_id for s in snap.resolve("faro hq")] == ["first"]
+    assert [s.session_id for s in snap.resolve("the Faro HQ session")] == ["first"]
+    # Speech-to-text writes "Faro" as "pharaoh".
+    assert [s.session_id for s in snap.resolve("pharaoh hq")] == ["first"]
+    assert [s.session_id for s in snap.resolve("the Pharaoh HQ session")] == ["first"]
+    assert [s.session_id for s in snap.resolve("faro website pages")] == ["second"]
+    # two copies of one titled session: the one that can be messaged is meant
+    assert [s.session_id for s in snap.resolve("faro outreach")] == ["fourth"]
+    assert len(snap.resolve("faro studio")) == 4

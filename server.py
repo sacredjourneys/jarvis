@@ -2494,7 +2494,16 @@ UNTRUSTED_READING_TOOLS = {"read_page", "look_at_page", "github_repo",
 # to carry anywhere, and refusing it would break the flow that is most of what
 # JARVIS is for: "what's it asking?" (which reads a transcript, and taints)
 # "… allow it".
-TAINT_EXEMPT_ACTING = {"answer_dialog"}
+#
+# `business_update` is exempt for a narrower reason. Reading the board
+# (`business_status`, which taints) and then changing it is the ordinary way
+# the board is used — "how's Faro? … mark Adelfa as a proposal" — and
+# refusing the second half made JARVIS say the board locked him out. What
+# it can write is one validated field change to the user's own board: it is
+# on screen in front of him the moment it lands, logged in the board's
+# Activity feed, and undoable by voice or click. It never reaches memory,
+# another session, a file outside the board, or the network.
+TAINT_EXEMPT_ACTING = {"answer_dialog", "business_update"}
 
 # Writers whose output outlives the turn. `jarvis_memory.write_memory` puts
 # the model's text verbatim into `memory/*.md` and `add_to_index` into
