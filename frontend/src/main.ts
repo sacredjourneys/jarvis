@@ -5,7 +5,9 @@
  * speech recognition, and audio playback into a single experience.
  */
 
-import { createOrb, type OrbState } from "./orb";
+import { createCommandScreen } from "./command/screen";
+import type { ReactorState } from "./command/reactor";
+import "./command/command.css";
 import { createVoiceInput, createAudioPlayer, createMicMonitor } from "./voice";
 import { createSocket } from "./ws";
 import { openSettings, checkFirstTimeSetup } from "./settings";
@@ -56,8 +58,13 @@ function updateStatus(state: State) {
 // Init components
 // ---------------------------------------------------------------------------
 
-const canvas = document.getElementById("orb-canvas") as HTMLCanvasElement;
-const orb = createOrb(canvas);
+// The reactor replaces the orb: JARVIS's face, with the business board
+// around it. The page's own mute and menu buttons move into its header.
+document.body.classList.add("cc-body");
+const command = createCommandScreen(document.getElementById("command") as HTMLElement);
+const orb = command.reactor;
+const controlsEl = document.getElementById("controls");
+if (controlsEl) command.controlsSlot.appendChild(controlsEl);
 
 const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
 const WS_URL = `${wsProto}//${window.location.host}/ws/voice`;
@@ -73,7 +80,7 @@ function transition(newState: State) {
   currentState = newState;
   const btn = document.getElementById("hush");
   if (btn) (btn as HTMLButtonElement).hidden = newState !== "speaking";
-  orb.setState(newState as OrbState);
+  orb.setState(newState as ReactorState);
   updateStatus(newState);
 
   if (isMuted) return;
@@ -204,6 +211,10 @@ socket.onMessage((msg) => {
     // A chunk TTS could not voice: show it instead of losing it
     console.log("[JARVIS]", msg.text);
     statusEl.textContent = String(msg.text);
+  } else if (type === "business") {
+    // The board changed (voice, a click, or auto-sync): redraw it.
+    command.refresh();
+    command.reactor.pulse();
   } else if (type === "notice") {
     // Shown, never spoken. The server sends one when it is about to be busy
     // for a few seconds (a context rotation), and an empty string to clear it.

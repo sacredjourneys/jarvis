@@ -82,6 +82,7 @@ import web_auth
 from run_executor import RunExecutor
 import data_paths
 import dialog
+import business
 import jarvis_memory
 import notifier
 import tts
@@ -1809,6 +1810,9 @@ async def lifespan(application: FastAPI):
     # is kept in _background so it is not garbage-collected mid-flight.
     _background.add(task := asyncio.create_task(_run_preflight()))
     task.add_done_callback(_background.discard)
+    if _business_sync_enabled():
+        _background.add(task := asyncio.create_task(_business_sync_loop()))
+        task.add_done_callback(_background.discard)
     log.info("JARVIS server starting")
 
     yield
@@ -2040,6 +2044,69 @@ async def api_memory_doc(kind: str, slug: str):
     except OSError:
         return JSONResponse(status_code=404, content={"error": "Not found"})
     return {"slug": slug, "text": text}
+
+
+# ---------------------------------------------------------------------------
+# Business board — the command centre around the reactor (business.py)
+# ---------------------------------------------------------------------------
+
+def _business_sync_enabled() -> bool:
+    """Off in the test suite (which never autostarts the brain) and when the
+    user turns it off: sync READS other projects' folders on a timer."""
+    if os.getenv("JARVIS_BUSINESS_SYNC", "1").strip().lower() in ("0", "false", "no"):
+        return False
+    return os.getenv("JARVIS_BRAIN_AUTOSTART", "1").strip() != "0"
+
+
+async def _business_changed() -> None:
+    """Tell every open JARVIS page to redraw its board. A hint, never data:
+    the page reconciles against GET /api/business."""
+    try:
+        await _voice_emit({"type": "business"})
+    except Exception:                       # pragma: no cover - status frame
+        pass
+
+
+async def _business_sync_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(business.sync)
+            await _business_changed()
+        except Exception:
+            log.warning("business sync failed", exc_info=True)
+        await asyncio.sleep(business.SYNC_EVERY_SEC)
+
+
+@app.get("/api/business")
+async def api_business():
+    """Board, synced figures and computed stats in one call. Always 200."""
+    return await asyncio.to_thread(business.snapshot)
+
+
+class BusinessChange(BaseModel):
+    action: str
+    kind: str
+    id: str = ""
+    match: str = ""
+    business: str = ""
+    fields: dict = {}
+
+
+@app.post("/api/business")
+async def api_business_change(change: BusinessChange):
+    try:
+        result = await asyncio.to_thread(business.apply_change, change.model_dump(), "dashboard")
+    except business.BoardError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    await _business_changed()
+    return {"ok": True, "said": result["said"], "item": result["item"]}
+
+
+@app.post("/api/business/sync")
+async def api_business_sync():
+    await asyncio.to_thread(business.sync)
+    await _business_changed()
+    return await asyncio.to_thread(business.snapshot)
 
 
 # ---------------------------------------------------------------------------
@@ -2352,6 +2419,9 @@ TAINTING_TOOLS = {
     # gate it.
     "look_at_screen": "what is on your screen",
     "what_is_on_screen": "what is on your screen",
+    # The business board carries what auto-sync copied out of other projects'
+    # files: lead names and promise lines from Faro's `_ops` folder.
+    "business_status": "your business board, which is filled from project files",
 }
 
 # The other half of the partition, each with the reason it is exempt. Held
@@ -2392,6 +2462,7 @@ TAINT_EXEMPT_TOOLS = {
     "remember": "it writes a memory, it does not read",
     "project_note": "it writes a note, it does not read",
     "write_journal": "it writes the journal, it does not read",
+    "business_update": "it writes the business board, it does not read",
 }
 
 # Acting tools that only ever bring back MORE content to read. They are gated
@@ -6311,6 +6382,52 @@ TOOL_HANDLERS.update({
 # These three WRITE. A watcher-origin turn must never reach them, or text from
 # somebody else's transcript could plant a "fact" JARVIS then repeats as his own.
 ACTING_TOOLS.update({"remember", "project_note", "write_journal"})
+
+
+async def tool_business_status(args: dict) -> str:
+    """The board read back for speech. Syncs first if the figures are stale,
+    so "how's Faro doing" is never answered from a ten-minute-old file."""
+    try:
+        # Resolved to one of three fixed ids before anything prints it: the
+        # argument itself never reaches a sentence.
+        bid = business.normalize_business(args["business"]) if args.get("business") else ""
+    except business.BoardError as e:
+        return str(e)
+    await asyncio.to_thread(business.sync_if_stale, 120)
+    status = await asyncio.to_thread(business.spoken_status, bid)
+    # Lead and client names come from scraped listings and other projects'
+    # files, so the board is read back inside the untrusted block.
+    return ("Your business board (the same figures are on screen):\n"
+            + _wrap_untrusted("business-board", status))
+
+
+async def tool_business_update(args: dict) -> str:
+    change = {
+        "action": args.get("action"),
+        "kind": args.get("kind"),
+        "match": args.get("match") or "",
+        "business": args.get("business") or "",
+        "fields": dict(args.get("fields") or {}),
+    }
+    # The business named at the top level is the item's business on an add.
+    if change["action"] == "add" and change["business"] and "business" not in change["fields"]:
+        change["fields"]["business"] = change["business"]
+    try:
+        result = await asyncio.to_thread(business.apply_change, change, "voice")
+    except business.BoardError as e:
+        return str(e)
+    await _business_changed()
+    return result["said"]
+
+
+TOOL_HANDLERS.update({
+    "business_status": tool_business_status,
+    "business_update": tool_business_update,
+})
+# It writes the board the page and every later conversation read back, so
+# the same rule as the memory writers: never from a watcher turn, and closed
+# for the rest of a turn that has read something JARVIS did not write.
+ACTING_TOOLS.add("business_update")
 
 
 @app.websocket("/ws/sessions")

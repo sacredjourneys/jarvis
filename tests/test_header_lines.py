@@ -384,6 +384,18 @@ PRINTERS = _functions_that_print_a_foreign_field()
 # to-do: every one of them is a place where a session's own words DO reach a
 # string, and the argument is why that string is safe.
 EXEMPT = {
+    "business.apply_change": (
+        "it prints the business BOARD's `title`, not a session's: text the "
+        "user dictated or typed on his own dashboard. No session field "
+        "reaches it"),
+    "business.find_item": (
+        "the same board titles as `apply_change`, quoted back in a "
+        "which-one-did-you-mean question; no session field reaches it"),
+    "business.spoken_status": (
+        "board titles plus names synced from the user's own project files "
+        "(lead names among them, which are foreign), and its only caller, "
+        "server.tool_business_status, puts the whole of it inside "
+        "`_wrap_untrusted`"),
     "server._session_line": (
         "it prints `summary()` — another session's own words — with no "
         "escaping at all, and that is correct only because every caller puts "

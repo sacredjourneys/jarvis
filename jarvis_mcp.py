@@ -682,6 +682,49 @@ TOOL_SPECS = [
         },
     },
     {
+        "name": "business_status",
+        "description": (
+            "Read Trevor's business board: goals and progress, revenue, money owed, "
+            "clients, open tasks, the Faro lead pipeline and promises due, and Instagram "
+            "posting. Businesses: Faro Studio (villa websites, Puerto Escondido), Sacred "
+            "Journeys (retreats) and his personal brand. Use it for any question about "
+            "how a business is doing, what is due, or what to work on. The same board "
+            "is on screen around you, so answer briefly and let the screen carry detail."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "business": {"type": "string",
+                             "description": "faro, sacred or brand. Omit for all three."},
+            },
+        },
+    },
+    {
+        "name": "business_update",
+        "description": (
+            "Change Trevor's business board when he tells you something: a new goal, a "
+            "task, a client moving stage, money in, money owed, ad spend. Kinds: goal "
+            "{title, target, current, unit, due}; task {title, status todo|doing|done, "
+            "owner you|jarvis, priority low|normal|high, due, note}; client {title, stage "
+            "lead|talking|proposal|active|done|lost, value, currency USD|MXN, next_step, "
+            "due}; money {title, type income|owed|spend, amount, currency, date}. Dates are "
+            "YYYY-MM-DD, 'today' or 'tomorrow'. To update or remove, name the item in "
+            "`match` (words from its title). Only what he actually said: never invent "
+            "figures."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["add", "update", "remove"]},
+                "kind": {"type": "string", "enum": ["goal", "task", "client", "money"]},
+                "business": {"type": "string", "description": "faro, sacred or brand."},
+                "match": {"type": "string",
+                          "description": "For update/remove: words from the item's title."},
+                "fields": {"type": "object",
+                           "description": "The fields to set, as listed for the kind."},
+            },
+            "required": ["action", "kind"],
+        },
+    },
+    {
         "name": "write_journal",
         "description": (
             "Write a handover note for your next conversation: what you worked on, "
